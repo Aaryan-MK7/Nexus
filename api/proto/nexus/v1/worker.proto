@@ -1,0 +1,115 @@
+syntax = "proto3";
+
+package nexus.v1;
+
+option go_package = "github.com/Aaryan-MK7/Nexus/api/gen/nexus/v1;nexusv1";
+
+// Provisional contracts only: no generated Go code, RPC server, enrollment,
+// credentials, dispatch, or execution is provided by the scaffold.
+// This is not yet a complete or wire-stable protocol.
+service WorkerControl {
+  rpc OpenSession(OpenSessionRequest) returns (OpenSessionResponse);
+  rpc PollWork(WorkerMessage) returns (PollWorkResponse);
+  rpc Heartbeat(WorkerMessage) returns (Acknowledgment);
+  rpc AcknowledgeStart(AttemptMessage) returns (Acknowledgment);
+  rpc RenewLease(AttemptMessage) returns (LeaseGrant);
+  rpc AppendLogs(LogBatch) returns (Acknowledgment);
+  rpc CompleteAttempt(Completion) returns (Acknowledgment);
+  rpc Reconcile(ReconcileRequest) returns (Acknowledgment);
+}
+
+message Fence {
+  uint64 controller_epoch = 1;
+  string task_id = 2;
+  uint64 attempt_generation = 3;
+  string worker_session_id = 4;
+}
+
+message WorkerMessage {
+  uint32 protocol_version = 1;
+  string worker_id = 2;
+  string session_id = 3;
+  string request_id = 4;
+  uint64 controller_epoch = 5;
+}
+
+message AttemptMessage {
+  WorkerMessage worker = 1;
+  Fence fence = 2;
+}
+
+message OpenSessionRequest {
+  uint32 protocol_version = 1;
+  string worker_id = 2;
+  // Identity must ultimately be verified through mTLS, never this field alone.
+}
+
+message OpenSessionResponse {
+  uint32 protocol_version = 1;
+  string session_id = 2;
+  uint64 controller_epoch = 3;
+}
+
+message Resources {
+  int64 milli_cpu = 1;
+  int64 memory_bytes = 2;
+  int64 workspace_bytes = 3;
+}
+
+message TaskSpecification {
+  string task_id = 1;
+  string executable = 2;
+  repeated string arguments = 3;
+  Resources resources = 4;
+  uint64 timeout_milliseconds = 5;
+  bool retry_safe = 6;
+  uint32 max_attempts = 7;
+  string operating_system = 8;
+  string architecture = 9;
+  string executor = 10;
+  map<string, string> required_labels = 11;
+}
+
+message LeaseGrant {
+  Fence fence = 1;
+  string request_id = 2;
+  // Remaining committed budget, anchored to local poll/renew send time.
+  // Never use a remote wall clock or reset an old offer to a fresh duration.
+  uint32 remaining_milliseconds = 3;
+}
+
+message PollWorkResponse {
+  // Empty means no offer, not authorization to run arbitrary local work.
+  TaskSpecification task = 1;
+  LeaseGrant lease = 2;
+}
+
+message Acknowledgment {
+  string request_id = 1;
+  bool accepted = 2;
+  string error_code = 3;
+}
+
+message LogBatch {
+  AttemptMessage attempt = 1;
+  uint64 first_sequence = 2;
+  repeated bytes chunks = 3;
+  string stream = 4;
+}
+
+message Artifact {
+  string sha256 = 1;
+  uint64 size_bytes = 2;
+  string relative_path = 3;
+}
+
+message Completion {
+  AttemptMessage attempt = 1;
+  int32 exit_code = 2;
+  repeated Artifact outputs = 3;
+}
+
+message ReconcileRequest {
+  WorkerMessage worker = 1;
+  repeated Fence local_attempts = 2;
+}
