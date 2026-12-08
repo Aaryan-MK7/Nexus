@@ -4,14 +4,17 @@
 
 A personal distributed computing platform for running independent tasks across trusted laptops, desktops, and servers, with resource-aware scheduling, durable job state, failure recovery, and distributed observability.
 
-> **Status: In development — architecture baseline only.** This repository currently contains this README, not a controller, worker, CLI, dashboard, or deployable release. Components, APIs, configuration examples, and operational behavior below are intended contracts. No execution, recovery, or performance capability is implemented or benchmarked yet.
+> **Status: In development — runnable scaffold, not a distributed executor.** A loopback-only Go controller status service, read-only CLI, worker configuration checks, tested domain/scheduling foundations, and React development console are implemented. No jobs execute, workers enroll, or durable state is stored. No execution, recovery, or performance result is claimed.
 
-**Design baseline:** v0.1 · 2026-12-08
+**Design revision:** v0.2 · 2026-12-08 · service version `0.2.0-dev`
 
 **First usable target:** one Go controller dispatching bounded Linux process tasks to explicitly enrolled, trusted workers.
 
 ## Contents
 
+- [Implemented scaffold](#implemented-scaffold)
+- [Local development](#local-development)
+- [Scaffold verification](#scaffold-verification)
 - [Product scope](#product-scope)
 - [Architecture](#architecture)
 - [Trust and execution boundaries](#trust-and-execution-boundaries)
@@ -31,6 +34,64 @@ A personal distributed computing platform for running independent tasks across t
 - [Proposed repository layout](#proposed-repository-layout)
 - [Relationship to Neuron](#relationship-to-neuron)
 - [Architecture decisions and evolution](#architecture-decisions-and-evolution)
+
+## Implemented scaffold
+
+- **Controller:** finite HTTP/shutdown timeouts, loopback-only binding, JSON process logs, and graceful shutdown. `GET /healthz`, `/version`, and `/api/v1/status` report `service: "nexus-controller"`, `live: true`, `ready: false`, and `status: "development"`. `/readyz` returns `503 not_ready`. Product APIs and metrics return `501`; no work is accepted.
+- **CLI:** `nexus status` queries the real controller with a finite deadline and strict response validation. It rejects remote URLs and redirects, does not use proxy settings, and bounds response size. `--require-ready` returns nonzero for the scaffold.
+- **Worker:** version and configuration validation only. Starting without `--validate` explicitly fails as unimplemented; it never enrolls or launches tasks.
+- **Domain/scheduling:** bounded task validation, overflow-safe resource accounting, legal local state transitions with separate cancellation intent, retry predicates, fencing/lease value checks, and pure eligibility/CPU-memory pressure ranking with stable worker-ID ties.
+- **Protocol:** `api/proto/nexus/v1/worker.proto` is a provisional contract skeleton validated by `protoc`, not generated clients, a complete wire-stable specification, or a running gRPC service.
+- **Console and checks:** React/TypeScript real-controller status, refresh/outage/recovery handling, responsive layout, unit/race/executable/browser tests, Make targets, and Linux CI.
+
+The pure scheduler does **not** reserve resources or run a scheduling loop. State/lease helpers validate local values, not durable authority, actual termination, or clock behavior across suspended hosts. Store/executor/artifact/worker interfaces do not provide SQLite, execution, blob transfer, enrollment/mTLS, dispatch, retries, or recovery. Metrics and traces are deferred.
+
+The architecture sections after these development instructions describe the **target system**, not additional shipped behavior.
+
+## Local development
+
+Requires Go **1.27+**, Node **22.12+**, npm, and Make. Use Go on `PATH`, or supply `GO=/absolute/path/to/go` to Make. `make check` additionally requires `protoc` (validated with **36.2**); override its path with `PROTOC=/absolute/path/to/protoc`. The scaffold needs no database, credentials, cgroups, or worker hosts and runs locally on macOS as well as Linux.
+
+From the repository root:
+
+```sh
+make web-install build
+./bin/nexus-controller --validate
+./bin/nexus-worker --validate
+./bin/nexus-controller
+```
+
+In a second terminal:
+
+```sh
+./bin/nexus status
+make web-dev
+```
+
+Open **http://127.0.0.1:5174**. The backend defaults to **127.0.0.1:8090**. A live controller must still display **Not ready**. `./bin/nexus status --require-ready` intentionally exits nonzero; `./bin/nexus-worker` intentionally fails without starting execution.
+
+For custom ports, run `./bin/nexus-controller --listen 127.0.0.1:8092 --shutdown-timeout 5s`, query with `./bin/nexus status --controller http://127.0.0.1:8092 --timeout 3s`, and start the console with `NEXUS_API_TARGET=http://127.0.0.1:8092 npm --prefix web run dev -- --port 5176`. Controller shutdown timeout must be positive and at most `30s`.
+
+Backend listeners require literal loopback IPs and explicit ports. CLI/API-target URLs must use loopback HTTP origins with explicit ports and no credentials, path, query, or fragment. Vite dev/preview listeners reject public-host overrides. These restrictions do **not** implement authentication; do not publish or reverse-proxy this development service.
+
+`npm --prefix web run build` checks TypeScript and creates `web/dist`. `npm --prefix web run preview` serves those assets locally on port **4174**, using the same API-target setting. Preview is a verification server, not a production deployment.
+
+## Scaffold verification
+
+Install dependencies and Playwright's Chromium once, then run the complete repeatable checks:
+
+```sh
+make web-install
+npm exec --prefix web -- playwright install chromium
+make check integration
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...
+```
+
+`make check` checks Go formatting, vets/builds all three commands, runs uncached Go tests with the race detector, validates the protobuf descriptor, and runs frontend unit tests, TypeScript checks, and production builds. `make integration` runs executable integration tests and the browser suite. The race detector requires a supported native Go/C toolchain. On Linux, Playwright may require `playwright install --with-deps chromium`; CI installs those dependencies.
+
+If Chrome is already installed, `PLAYWRIGHT_CHANNEL=chrome make integration` uses it instead. `make proto-check` writes the ignored descriptor to `build/nexus.pb`; no generated Go code is checked in. `make fmt` formats Go sources; `make test` runs Go tests without the race detector.
+
+Executable tests build the real controller, worker, and CLI and verify status/readiness, disabled operations, listener/URL restrictions, CLI errors, and graceful process shutdown. Browser tests launch the real backend and Vite, check status/refresh, 1440/390/320px layouts, backend outage/restart, invalid readiness responses, and production preview. Processes and temporary binaries are cleaned up. This suite does **not** test a functioning worker cluster, cgroups, durable recovery, or job/artifact execution.
 
 ## Product scope
 
@@ -341,7 +402,7 @@ A controller outage pauses new scheduling and eventually stops worker tasks thro
 
 ## Proposed interfaces
 
-**These are target contracts, not existing routes or generated protobuf definitions.**
+**These are target contracts.** Development status/readiness routes exist only with the scaffold semantics documented above. The provisional protobuf skeleton is not a generated implementation; operator mutations and worker RPCs remain unimplemented.
 
 ### Operator HTTP API
 
@@ -432,7 +493,7 @@ The worker environment and task dependencies are installed by the operator. Hete
 - On restore, create a new controller epoch, revoke prior sessions, reconcile workers, and treat earlier active work as uncertain.
 - Define retention and quotas for logs, terminal attempts, staging blobs, and result artifacts before enabling unattended operation.
 
-**There are no installation or startup commands yet.** Add commands only when checked-in code has been exercised in the documented topology.
+The local scaffold startup commands are documented above. Production installation, persistent controller storage, enrolled workers, cgroup delegation, and authenticated remote operation are not implemented yet.
 
 ## Validation strategy
 
@@ -447,7 +508,7 @@ The worker environment and task dependencies are installed by the operator. Hete
 
 ### Integration and fault tests
 
-Use a controllable clock and transport in unit tests, then a real controller and at least two worker processes for integration tests.
+The executable/browser tests above cover only the current scaffold. For the future execution product, use a controllable clock and transport in unit tests, then a real controller and at least two worker processes for integration tests.
 
 Inject lost/delayed/duplicated messages, disconnections, a worker crash with surviving children, controller restart during dispatch/finalization, disk exhaustion, corrupted artifacts, cgroup limit failures, and credential revocation.
 
@@ -462,6 +523,8 @@ Compare direct local execution against Nexus execution, including transfer/stagi
 Do not claim linear speedup or a universal benefit: small tasks may cost more to stage than to execute, and the controller/network/artifact store can become bottlenecks. No scale or availability result is measured yet.
 
 ## Implementation milestones
+
+The v0.2 scaffold establishes package boundaries and local verification before milestone 1. None of the product milestones below is complete.
 
 ### 1. Durable single-worker execution
 
@@ -508,7 +571,7 @@ tests/                     # Integration, state-machine, fault tests
 bench/                     # Repeatable scheduling/execution workloads
 ```
 
-This is the intended structure; these packages do not exist yet.
+This is the target layout. Command entry points, the protobuf skeleton, `internal/` boundaries (plus `config/`, `domain/`, and `cli/`), `web/`, and `tests/integration/` now exist with the limited scaffold behavior described above. Layout comments describe eventual responsibilities; `bench/`, SQLite migrations, live worker RPCs, and executor/artifact implementations do not exist yet.
 
 ## Relationship to Neuron
 
@@ -546,4 +609,5 @@ Changing lease authority, retry guarantees, controller count, or artifact consis
 
 ### Design history
 
+- **v0.2 · 2026-12-08:** runnable loopback-only controller/console, real read-only status CLI, explicit worker start rejection, domain/scheduler value foundations, provisional protobuf skeleton, and repeatable Go/frontend/browser validation with CI. Durable authority and execution remain deferred.
 - **v0.1 · 2026-12-08:** initial documentation-only baseline; trusted Linux workers, single-controller authority, durable leases/reservations, explicit uncertain outcomes, and independently usable batch execution.
